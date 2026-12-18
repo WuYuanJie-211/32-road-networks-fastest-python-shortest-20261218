@@ -1,38 +1,95 @@
 import os
 import sys
-from heapq import heappop, heappush, heapify
+from _heapq import heappop, heappush, heapify
 from itertools import islice
 
 INF = 1 << 62
 
 
 def solve(data):
-    # Node ids fit in 13 bits (N <= 5000) and weights in 20 bits
-    # (w <= 10^6), so heap entries pack as (dist << 13) | node and
-    # edges pack as (head << 20) | weight: single-int heap compares
-    # and no per-edge tuple allocation.
-    stream = map(int, data.split())
+    # One C-level token stream: map(int, split) feeds zip(it, it, it)
+    # triples straight into tuple adjacency, so no intermediate int
+    # list or strided slices are built. Heap entries pack as
+    # (dist << 13) | node (N <= 5000 < 8192): single-int compares.
+    # _heapq is imported directly: compiling heapq.py each run
+    # costs milliseconds that count against the timed CPU.
+    it = map(int, data.split())
     try:
-        total_maps = next(stream)
+        total_maps = next(it)
     except StopIteration:
         return b""
     push = heappush
     pop = heappop
     lines = []
     for _ in range(total_maps):
-        n = next(stream)
-        m = next(stream)
-        s = next(stream)
-        hubs = list(islice(stream, s))
+        n = next(it)
+        m = next(it)
+        s = next(it)
+        hubs = list(islice(it, s))
+        if m == 0:
+            lines.append(f"{s} 0")
+            continue
+        if s == n:
+            for _ in islice(it, 3 * m):
+                pass
+            lines.append(f"{n} 0")
+            continue
         adj = [[] for _ in range(n)]
-        raw = list(islice(stream, 3 * m))
-        for u, v, w in zip(raw[0::3], raw[1::3], raw[2::3]):
-            adj[u].append((v << 20) | w)
+        mw = 0
+        for u, v, w in islice(zip(it, it, it), m):
+            adj[u].append((v, w))
+            if w > mw:
+                mw = w
         dist = [INF] * n
-        heap = []
         for h in hubs:
             dist[h] = 0
-            heap.append(h)
+        if mw <= 31 and mw * n <= 160000:
+            # Dial's algorithm on a circular bucket ring wider than
+            # the largest road: queued distances always lie within
+            # [cur, cur + mw], so nd & mask is the right bucket and
+            # no heap log factor is paid. A stale bucket entry is
+            # one whose node settled via a shorter push first, so
+            # the done flag alone filters it. mw == 0 degenerates
+            # to a flood fill in bucket 0. The mw * n guard bounds
+            # the empty-bucket scan by the largest possible
+            # distance; wider maps keep the heap below.
+            size = 1
+            while size <= mw:
+                size <<= 1
+            mask = size - 1
+            buckets = [[] for _ in range(size)]
+            first = buckets[0]
+            for h in hubs:
+                first.append(h)
+            done = bytearray(n)
+            reachable = 0
+            dist_sum = 0
+            cur = 0
+            inq = len(hubs)
+            while inq:
+                bucket = buckets[cur & mask]
+                while bucket:
+                    u = bucket.pop()
+                    inq -= 1
+                    if done[u]:
+                        continue
+                    done[u] = 1
+                    reachable += 1
+                    dist_sum += cur
+                    if reachable == n:
+                        break
+                    for v, w in adj[u]:
+                        nd = cur + w
+                        if nd < dist[v]:
+                            dist[v] = nd
+                            buckets[nd & mask].append(v)
+                            inq += 1
+                if reachable == n:
+                    break
+                cur += 1
+            lines.append(f"{reachable} {dist_sum}")
+            continue
+        heap = list(hubs)
         heapify(heap)
         reachable = 0
         dist_sum = 0
@@ -46,9 +103,8 @@ def solve(data):
             dist_sum += d
             if reachable == n:
                 break
-            for packed in adj[u]:
-                v = packed >> 20
-                nd = d + (packed & 1048575)
+            for v, w in adj[u]:
+                nd = d + w
                 if nd < dist[v]:
                     dist[v] = nd
                     push(heap, (nd << 13) | v)
@@ -63,7 +119,8 @@ def main():
     except OSError:
         names = []
     if names:
-        names.sort()
+        if len(names) > 1:
+            names.sort()
         name = names[0]
         with open(os.path.join(in_dir, name), "rb") as f:
             data = f.read()
