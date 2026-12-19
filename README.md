@@ -20,12 +20,18 @@ Speed comes from keeping the hot loop on plain integers:
 
 - Input is consumed as a lazy integer stream (`map(int, data.split())`
   with `islice` per network), so no full token list is materialised.
-- Heap entries pack distance and node into one int, `(dist << 13) | node`
-  (node ids fit in 13 bits), so heap comparisons never allocate tuples.
 - Edges pack head and weight into one int, `(head << 20) | weight`
-  (weights fit in 20 bits), stored in per-node adjacency lists.
-- Stale heap entries are skipped by comparing against the recorded
-  distance; heap push/pop are bound to locals.
+  (weights fit in 20 bits), stored in per-node adjacency lists, so
+  building and relaxing edges never allocates tuples.
+- Maps whose largest road is at most 31 run bucket Dijkstra: a small
+  heap holds the distances whose bucket is non-empty, so each
+  relaxation is a list append instead of a heap push and empty
+  distance ranges cost nothing.
+- Wider maps run a binary heap whose entries pack distance and node
+  into one int, `(dist << 13) | node` (node ids fit in 13 bits), so
+  heap comparisons never allocate tuples. Stale entries are skipped
+  by comparing against the recorded distance; heap push/pop are
+  bound to locals.
 
 ## Verification
 

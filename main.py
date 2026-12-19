@@ -8,11 +8,13 @@ INF = 1 << 62
 
 def solve(data):
     # One C-level token stream: map(int, split) feeds zip(it, it, it)
-    # triples straight into tuple adjacency, so no intermediate int
-    # list or strided slices are built. Heap entries pack as
-    # (dist << 13) | node (N <= 5000 < 8192): single-int compares.
-    # _heapq is imported directly: compiling heapq.py each run
-    # costs milliseconds that count against the timed CPU.
+    # triples straight into adjacency, so no intermediate int list
+    # or strided slices are built. Edges pack as (head << 20) | w
+    # (w <= 10^6 < 2^20) and heap entries as (dist << 13) | node
+    # (N <= 5000 < 8192), so the hot loops compare and shift single
+    # ints instead of allocating tuples. _heapq is imported
+    # directly: compiling heapq.py each run costs milliseconds
+    # that count against the timed CPU.
     it = map(int, data.split())
     try:
         total_maps = next(it)
@@ -37,40 +39,32 @@ def solve(data):
         adj = [[] for _ in range(n)]
         mw = 0
         for u, v, w in islice(zip(it, it, it), m):
-            adj[u].append((v, w))
+            adj[u].append((v << 20) | w)
             if w > mw:
                 mw = w
         dist = [INF] * n
         for h in hubs:
             dist[h] = 0
-        if mw <= 31 and mw * n <= 160000:
-            # Dial's algorithm on a circular bucket ring wider than
-            # the largest road: queued distances always lie within
-            # [cur, cur + mw], so nd & mask is the right bucket and
-            # no heap log factor is paid. A stale bucket entry is
-            # one whose node settled via a shorter push first, so
-            # the done flag alone filters it. mw == 0 degenerates
-            # to a flood fill in bucket 0. The mw * n guard bounds
-            # the empty-bucket scan by the largest possible
-            # distance; wider maps keep the heap below.
-            size = 1
-            while size <= mw:
-                size <<= 1
-            mask = size - 1
-            buckets = [[] for _ in range(size)]
-            first = buckets[0]
-            for h in hubs:
-                first.append(h)
+        if mw <= 31:
+            # Bucket Dijkstra for narrow roads: a small heap holds
+            # the distances whose bucket is non-empty, so each
+            # relaxation is a list append instead of a heap push
+            # and empty distance ranges cost nothing (no Dial scan
+            # over cur). A stale bucket entry is one whose node
+            # settled via a shorter push first, so the done flag
+            # alone filters it. mw == 0 degenerates to a flood
+            # fill in bucket 0. Wider maps keep the heap below.
             done = bytearray(n)
+            buckets = {0: list(hubs)}
+            bget = buckets.get
+            heap = [0]
             reachable = 0
             dist_sum = 0
-            cur = 0
-            inq = len(hubs)
-            while inq:
-                bucket = buckets[cur & mask]
+            while heap:
+                cur = pop(heap)
+                bucket = buckets.pop(cur)
                 while bucket:
                     u = bucket.pop()
-                    inq -= 1
                     if done[u]:
                         continue
                     done[u] = 1
@@ -78,15 +72,22 @@ def solve(data):
                     dist_sum += cur
                     if reachable == n:
                         break
-                    for v, w in adj[u]:
-                        nd = cur + w
+                    for e in adj[u]:
+                        v = e >> 20
+                        nd = cur + (e & 1048575)
                         if nd < dist[v]:
                             dist[v] = nd
-                            buckets[nd & mask].append(v)
-                            inq += 1
+                            if nd == cur:
+                                bucket.append(v)
+                            else:
+                                b = bget(nd)
+                                if b is None:
+                                    buckets[nd] = [v]
+                                    push(heap, nd)
+                                else:
+                                    b.append(v)
                 if reachable == n:
                     break
-                cur += 1
             lines.append(f"{reachable} {dist_sum}")
             continue
         heap = list(hubs)
@@ -103,8 +104,9 @@ def solve(data):
             dist_sum += d
             if reachable == n:
                 break
-            for v, w in adj[u]:
-                nd = d + w
+            for e in adj[u]:
+                v = e >> 20
+                nd = d + (e & 1048575)
                 if nd < dist[v]:
                     dist[v] = nd
                     push(heap, (nd << 13) | v)
